@@ -3,7 +3,7 @@
 
 -- Release build: meta.ini version, the README header, the archive name and
 -- the install line in install() carry the same string.
-BUILD = "d2026.11.2.1"
+BUILD = "d2026.12.7.1"
 
 local identity, last_filename
 local installed, callbacks_installed = false, false
@@ -13,6 +13,10 @@ local saved_load = false
 local actor_registered = false
 local full_start_previous, full_start_prepared
 local function pack(...) return {n = select("#", ...), ...} end
+local function is_coop_client()
+    local fn = rawget(_G, "XrrIsClient")
+    return (type(fn) == "function" or type(fn) == "userdata") and fn() == true
+end
 local TRANSPORT = "gcs_creation_transport"
 local PROFILE_KINDS = {"body", "voice", "movement", "names", "dialogue", "health"}
 
@@ -471,6 +475,41 @@ function restore_portrait()
     if db.actor_binder then db.actor_binder.character_icon = wanted end
 end
 
+local function restore_body_visual()
+    if load_error or type(identity) ~= "table" or not db or not db.actor then return end
+    if db.actor.item_in_slot and db.actor:item_in_slot(7) then return end
+    local g = gender()
+    if not g then return end
+    local current = db.actor.get_visual_name and db.actor:get_visual_name() or nil
+    local visual = gcs_presentation.server_visual(g, current)
+    if visual and visual ~= "" and current ~= visual and db.actor.set_visual_name then
+        db.actor:set_visual_name(visual)
+    end
+end
+
+local function apply_actor_visual(se_obj)
+    if not se_obj or not identity then return end
+    if load_error then
+        -- A refused identity keeps its actor, but not a retired rc15 copy or a
+        -- body model that is no longer installed.
+        restore_legacy_visual(se_obj, utils_stpk.get_actor_data, utils_stpk.set_actor_data, true)
+        return
+    end
+    local g = gender()
+    if not g then return end
+    local data = utils_stpk.get_actor_data(se_obj)
+    assert(data, "GCS could not read the actor spawn packet")
+    -- nil: Male keeps the packet's body (gcs_presentation.server_visual).
+    local visual = gcs_presentation.server_visual(g, data.visual_name)
+    assert(visual ~= "", "GCS managed actor has no default body visual")
+    if visual and data.visual_name ~= visual then
+        -- This server callback runs before online CActor::net_Spawn captures
+        -- its no-outfit visual. Preserve all unrelated actor packet fields.
+        data.visual_name = visual
+        utils_stpk.set_actor_data(data, se_obj)
+    end
+end
+
 local function prepare_actor_visual(se_obj, type_name)
     if type_name ~= "se_actor" then
         if se_obj and legacy_visual_ids[se_obj.id] then
@@ -493,26 +532,7 @@ local function prepare_actor_visual(se_obj, type_name)
         load_error = "New character identity transfer failed: " .. tostring(why)
         error("[GCS] " .. load_error)
     end
-    if not identity then return end
-    if load_error then
-        -- A refused identity keeps its actor, but not a retired rc15 copy or a
-        -- body model that is no longer installed.
-        restore_legacy_visual(se_obj, utils_stpk.get_actor_data, utils_stpk.set_actor_data, true)
-        return
-    end
-    local g = gender()
-    if not g then return end
-    local data = utils_stpk.get_actor_data(se_obj)
-    assert(data, "GCS could not read the actor spawn packet")
-    -- nil: Male keeps the packet's body (gcs_presentation.server_visual).
-    local visual = gcs_presentation.server_visual(g, data.visual_name)
-    assert(visual ~= "", "GCS managed actor has no default body visual")
-    if visual and data.visual_name ~= visual then
-        -- This server callback runs before online CActor::net_Spawn captures
-        -- its no-outfit visual. Preserve all unrelated actor packet fields.
-        data.visual_name = visual
-        utils_stpk.set_actor_data(data, se_obj)
-    end
+    apply_actor_visual(se_obj)
 end
 
 function notify()
@@ -525,9 +545,16 @@ local function save_state(data)
 end
 
 local function load_state(data)
+    local record = data.gcs_identity
+    if not record and not saved_load and identity ~= nil and is_coop_client() then
+        -- Peer already consumed a newly created identity for this session while
+        -- the host's PeerDb held no gcs_identity yet; preserve it for sweep.
+        data.gcs_identity = clone(identity)
+        return
+    end
+    local previous_gender = gender()
     identity, load_error = nil, nil
     migrate_object_states(data)
-    local record = data.gcs_identity
     if record then
         -- Retain unresolved custom identity tables; malformed scalars cannot be
         -- exposed as a managed identity to other component APIs. The migrated
@@ -552,15 +579,31 @@ local function load_state(data)
         if applied == false then load_error = err; return end
         identity.presentation_signature = gcs_presentation.signature(g)
         if gcs_dialogue then gcs_dialogue.select(g.profiles.dialogue) end
+        if is_coop_client() then
+            if actor_registered and alife and alife() and alife():actor() then
+                apply_actor_visual(alife():actor())
+            end
+            notify_presentation(previous_gender, g)
+        end
     else
         gcs_presentation.baseline()
         if gcs_dialogue then gcs_dialogue.select(nil) end
     end
 end
 
+local function on_game_load()
+    if not is_coop_client() or load_error then return end
+    restore_portrait()
+    restore_body_visual()
+end
+
 local function first_update()
     if load_error then show_error(load_error); return end
     restore_portrait()
+    if is_coop_client() then
+        restore_body_visual()
+        if gcs_dialogue and gcs_dialogue.refresh_safe then gcs_dialogue.refresh_safe() end
+    end
 end
 
 local function newest_save(quick)
@@ -575,7 +618,7 @@ local function newest_save(quick)
 end
 
 local function before_quickload(dik, bind, flags)
-    if flags.ret then return end
+    if flags.ret or is_coop_client() then return end
     local name = newest_save(true)
     if name and not allow_load(name, nil) then flags.ret = true end
 end
@@ -623,6 +666,7 @@ function install()
         if menu then
             local original_continue = menu.OnButton_last_save
             menu.OnButton_last_save = function(self, ...)
+                if is_coop_client() then return original_continue(self, ...) end
                 if alife() == nil then
                     local filename = newest_save(false)
                     if filename and not allow_load(filename, self) then return end
@@ -631,6 +675,7 @@ function install()
             end
             local original_last = menu.LoadLastSave
             menu.LoadLastSave = function(self, ...)
+                if is_coop_client() then return original_last(self, ...) end
                 local filename = last_filename
                 if not filename then
                     -- No exposed native last-save getter: do not guess and load
@@ -650,6 +695,7 @@ function install()
         callbacks_installed = true
         RegisterScriptCallback("save_state", save_state)
         RegisterScriptCallback("load_state", load_state)
+        RegisterScriptCallback("on_game_load", on_game_load)
         RegisterScriptCallback("actor_on_first_update", first_update)
         RegisterScriptCallback("server_entity_on_register", prepare_actor_visual)
         RegisterScriptCallback("actor_item_to_slot", restore_portrait)

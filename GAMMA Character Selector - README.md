@@ -1,6 +1,6 @@
 # GAMMA Character Selector
 
-Version `d2026.11.2.1`
+Version `d2026.12.7.1`
 
 A character creator for G.A.M.M.A. On the New Game screen you choose a gender,
 a portrait from that gender's faction pool and a generated name, and the
@@ -162,6 +162,11 @@ Saves made with rc15:
   option, and a preset card lists it only while Opportunist is installed.
   Neither mod needs the other. Last settings and presets saved by an earlier
   Selector build load with the option unticked.
+- **GAMMA's optional No Extra Gamemode Options in New Game Menu.** This add-on
+  hides the Azazel, Survival, Warfare and Campfire options. While it is
+  enabled, last settings and presets leave a hidden option unticked and a
+  preset card does not list it, because you could not see or untick it. A saved
+  preset keeps the option and applies it again once the add-on is disabled.
 - **Azazel mode.** The Selector replaces Anomaly's
   `gamedata/scripts/gamemode_azazel.script`. Candidate selection, warfare
   options, task failure, equipment creation, the grace period and the cross-map
@@ -176,6 +181,11 @@ Saves made with rc15:
   disable both copies; a gender that depends on them becomes unavailable.
 - **Other mods' text.** The Selector never edits another mod's translations or
   dialogue files; it adds its own namespaced strings.
+- **xrRazom 1.5 co-op.** When `xrRazom` 1.5 is installed, the Selector adds
+  Gender and Portrait selection to the peer character creation screen, syncs
+  mixed-gender character bodies, portraits and Party HUD thumbnails between
+  host and peer, and restores the peer's chosen identity on reconnect. Without
+  `xrRazom`, the co-op bridge stays inactive and solo play is unchanged.
 
 ## Options
 
@@ -290,38 +300,18 @@ it is not supported.
 
 ## Known issues
 
-- This build was only briefly tested in game, with a gender pack installed. A
-  test script opened New Game twice with the remembered last settings (a gender
-  from the gender pack, with the remembered Start With Nothing option ticked)
-  and started one new game with those settings and one after unticking that
-  option; both reached the starting level and ran for about 12 seconds. New
-  Game later opened again with an older remembered setup. The logs of these
-  runs showed no errors from the Selector. Two earlier copies of this build,
-  both made before its last code changes, reached the main menu with the same
-  gender pack; the second one's scripts for gender packs and NPC voices are the
-  same as this build's. The pack's gender was listed and valid, all 768 of its
-  body settings applied and read back as written, switching to Male returned
-  every changed setting to GAMMA's value, and a deliberately altered copy of
-  the pack showed an offset following GAMMA's value, a mismatched setting kept
-  and logged, and an unknown setting skipped. The second copy also loaded,
-  through the console (`start server`, which skips the Load menu's checks), a
-  save of the pack's gender made with the pack's previous build: the game
-  reported that gender and its voice profile, and the weapon-inspection voice
-  line resolved to the pack's recordings through Voiced Actor Refined, with no
-  errors from the Selector. Two builds earlier, the build that started skipping
-  the gender pack settings your GAMMA lacks was checked in game at the main
-  menu, where the New Game list and those pack checks worked; component tests
-  cover them against GAMMA's real files, also with 3DSS's scope sections,
-  Voiced Actor's hunger and thirst lines and Oleh's hit sounds taken away. Of
-  the code this build shares with earlier builds, your own inventory portrait
-  was checked in one save at 1920x1080, and a build without the inventory
-  portrait fix was played for a short while in a new game with a gender from a
-  gender pack. Male, which the Selector offers on its own, has not been played
-  in game since it moved to GAMMA's own files, and longer play has not been
-  tested. The reworded messages and the NPC voice fallback have not been
-  checked in game. Everything else, including the other side's inventory
-  portrait and other screen shapes, is covered by component tests only. Report
-  problems with the newest `xray_*.log` from Anomaly's `appdata\logs` folder.
+- This build was only briefly tested in game with a gender pack installed: in a
+  two-session `xrRazom` 1.5 co-op test (including disconnect and reconnect), in
+  a solo run without `xrRazom`, and in both English and Russian (`language =
+  rus`) startups. Longer play, Male games on their own, physical mouse and
+  keyboard input on every menu, and other screen shapes remain covered mostly
+  by automated tests. Report problems with the newest `xray_*.log` from
+  Anomaly's `appdata\logs` folder.
+- The previous unpublished build changed only how GAMMA's optional No Extra Gamemode Options in New Game Menu add-on is handled, and
+  was checked on the New Game screen with and without that add-on: with it,
+  remembered last settings and a preset with Azazel, Survival, Warfare or
+  Campfire ticked left those options unticked, and the preset's card did not
+  list them; without it, the same settings ticked them and the card listed them.
 - The console commands `load`, `load_last_save` and `start server(...)` bypass
   the Load menu's checks, so a save the Selector would refuse is loaded anyway
   (a body model that is no longer installed is replaced by GAMMA's no-outfit
@@ -334,6 +324,23 @@ it is not supported.
   character's gender are text only: the NPC stays silent for them.
 
 ## Changelog
+
+### d2026.12.7.1
+
+- Added `xrRazom` 1.5 co-op support: peers can choose a gender and portrait on
+  the peer character creation screen, host and peer sync mixed-gender player
+  models, portraits and Party HUD thumbnails, and peer identity persists across
+  disconnect and reconnect. Stays inactive when `xrRazom` is not installed.
+- Expanded English and Russian dialogue phrase routing to match updated gender
+  pack dialogue text providers, and reverted misgendered male-NPC lines.
+
+### d2026.11.7.1
+
+- With GAMMA's optional No Extra Gamemode Options in New Game Menu add-on
+  enabled, last settings and presets no longer bring back an option it hides
+  (Azazel, Survival, Warfare or Campfire) ticked, where it could not be seen or
+  unticked, and preset cards do not list those options. Nothing changes without
+  the add-on.
 
 ### d2026.11.2.1
 

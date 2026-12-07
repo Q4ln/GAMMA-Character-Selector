@@ -22,8 +22,11 @@ local function install_ui()
     install_runtime()
     if gcs_ui and gcs_ui.install then gcs_ui.install() end
     if gcs_templates and gcs_templates.install then gcs_templates.install() end
+    if gcs_coop and gcs_coop.install_ui then gcs_coop.install_ui() end
 end
 if not menu or not menu.GCS_MENU_CALLBACK_REGISTERED then
     if menu then menu.GCS_MENU_CALLBACK_REGISTERED = true end
-    RegisterScriptCallback("main_menu_on_init", install_ui)
+    local register_menu = type(rawget(_G, "RegisterScriptCallbackPost")) == "function"
+        and RegisterScriptCallbackPost or RegisterScriptCallback
+    register_menu("main_menu_on_init", install_ui)
 end

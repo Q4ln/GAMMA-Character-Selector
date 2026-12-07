@@ -1,0 +1,451 @@
+-- GAMMA Character Selector: xrRazom co-op bridge.
+-- Stays inert when xrRazom is not installed. Adds gender and portrait selection
+-- to UIPeerFaction, persists peer identity in PeerMData, and syncs teammate
+-- portraits to remote avatars and the party HUD.
+
+local EVT_IDENTITY = "gcs:id"
+local EVT_REQUEST = "gcs:req"
+local PEER_BASE_WIDTH = 899
+local REQUEST_COOLDOWN_MS = 5000
+local MAX_REQUESTS = 3
+
+-- Sub-keys of m_data.gcs_identity replicated through PeerMData.
+-- presentation_signature is omitted and recomputed on load_state.
+local PEER_IDENTITY_KEYS = {
+    "version", "token", "gender", "portrait", "life",
+    "source_npc", "required_packages", "profiles",
+}
+
+local remote_identities = {}
+local sent_to = {}
+local req_count = {}
+local last_req = {}
+local runtime_installed = false
+local peer_ui_installed = false
+local hud_installed = false
+local events_installed = false
+local cleanup_registered = false
+
+local function pack(...) return {n = select("#", ...), ...} end
+
+local function has_xrr()
+    local fn = rawget(_G, "XrrNet")
+    return type(fn) == "function" or type(fn) == "userdata"
+end
+
+local function in_session()
+    if not has_xrr() then return false end
+    local net = XrrNet()
+    return net ~= nil and (net:IsListening() or net:IsConnected())
+end
+
+local function will_session()
+    if not has_xrr() then return false end
+    local net = XrrNet()
+    if not net then return false end
+    return net:IsListening() or net:IsConnected() or (net.WillHost and net:WillHost())
+end
+
+local function reset_session()
+    remote_identities = {}
+    sent_to = {}
+    req_count = {}
+    last_req = {}
+end
+
+local function local_payload()
+    local rec = gcs_identity and gcs_identity.current and gcs_identity.current()
+    local err = gcs_identity and gcs_identity.pending_error and gcs_identity.pending_error()
+    local gender = (rec and not err and type(rec.gender) == "string") and rec.gender or ""
+    local portrait = (rec and not err and type(rec.portrait) == "string") and rec.portrait or ""
+    if portrait == "" and db and db.actor and db.actor.character_icon then
+        portrait = db.actor:character_icon() or ""
+    end
+    if gender == "" and portrait == "" then return nil end
+    return gender .. "|" .. portrait
+end
+
+local function send_event(name, target, args)
+    if not in_session() then return false end
+    local events = xrr_script_event
+    if type(events) ~= "table" or type(events.send) ~= "function" then return false end
+    return events.send(name, target or "", args or "")
+end
+
+function broadcast_identity(target)
+    local payload = local_payload()
+    if not payload then return false end
+    local ok = send_event(EVT_IDENTITY, target or "", payload)
+    if ok and target and target ~= "" then sent_to[target] = true end
+    return ok
+end
+
+local function peer_key(players, index)
+    if players:IsPeerHostAt(index) then return "host" end
+    local netid = players:GetPeerNetidAt(index)
+    if netid == nil or netid == "" then return nil end
+    return tostring(netid)
+end
+
+local function apply_avatar_icon(sender, portrait)
+    if not portrait or portrait == "" or not has_xrr() then return false end
+    local players = XrrPlayers and XrrPlayers()
+    if not players or not level or not level.object_by_id then return false end
+    local count = players:GetPeerCount() or 0
+    for i = 1, count do
+        if peer_key(players, i) == sender then
+            local cid = players:GetPeerLocalIdAt(i)
+            if cid and cid > 0 and cid ~= 65535 then
+                local av = level.object_by_id(cid)
+                if av and av.set_character_icon then
+                    if not av.character_icon or av:character_icon() ~= portrait then
+                        av:set_character_icon(portrait)
+                    end
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function valid_portrait(id)
+    if type(id) ~= "string" or id == "" or #id > 128 or id:find("[%c|]") then return nil end
+    if gcs_registry and gcs_registry.portrait_exists and not gcs_registry.portrait_exists(id) then
+        return nil
+    end
+    return id
+end
+
+local function on_identity_event(args, sender)
+    if type(sender) ~= "string" or sender == "" or type(args) ~= "string" or #args > 256 then return end
+    local gender, portrait = args:match("^([^|]*)|(.*)$")
+    if not gender then return end
+    local icon = valid_portrait(portrait)
+    remote_identities[sender] = {gender = gender, portrait = icon}
+    if icon and not apply_avatar_icon(sender, icon) and CreateTimeEvent then
+        CreateTimeEvent("gcs_coop_icon", sender, 1, function()
+            local entry = remote_identities[sender]
+            if not entry or not entry.portrait then return true end
+            apply_avatar_icon(sender, entry.portrait)
+            return true
+        end)
+    end
+    if not sent_to[sender] then
+        broadcast_identity(sender)
+    end
+end
+
+local function on_request_event(_, sender)
+    if type(sender) ~= "string" or sender == "" then return end
+    broadcast_identity(sender)
+end
+
+function remote_identity(sender)
+    local entry = remote_identities[tostring(sender or "")]
+    if not entry then return nil end
+    return {gender = entry.gender, portrait = entry.portrait}
+end
+
+local function maybe_request_peer(key)
+    if not key or key == "" or remote_identities[key] then return end
+    local count = req_count[key] or 0
+    if count >= MAX_REQUESTS then return end
+    local now = time_global and time_global() or 0
+    if last_req[key] and (now - last_req[key]) < REQUEST_COOLDOWN_MS then return end
+    req_count[key] = count + 1
+    last_req[key] = now
+    broadcast_identity(key)
+    send_event(EVT_REQUEST, key, "")
+end
+
+local function hud_portrait(portrait)
+    if not portrait or portrait == "" then return nil end
+    if gcs_registry and gcs_registry.thumbnail then
+        local thumb = gcs_registry.thumbnail(portrait)
+        if type(thumb) == "string" and thumb ~= "" then return thumb end
+    end
+    return portrait
+end
+
+local function install_hud_hook()
+    if hud_installed or not has_xrr() then return end
+    local hud_mod = xrr_peer_hud
+    local cls = hud_mod and hud_mod.UIPeerList
+    if not cls or type(cls.ResolvePortrait) ~= "function" then return end
+    hud_installed = true
+    local original = cls.ResolvePortrait
+    cls.ResolvePortrait = function(self, index, faction, ...)
+        local players = XrrPlayers and XrrPlayers()
+        local key = players and peer_key(players, index) or nil
+        if key then
+            local entry = remote_identities[key]
+            if entry and entry.portrait then
+                local cid = players:GetPeerLocalIdAt(index)
+                local av = cid and cid > 0 and cid ~= 65535 and level and level.object_by_id and level.object_by_id(cid) or nil
+                if av and av.set_character_icon and (not av.character_icon or av:character_icon() ~= entry.portrait) then
+                    av:set_character_icon(entry.portrait)
+                end
+                return hud_portrait(entry.portrait)
+            elseif not entry then
+                maybe_request_peer(key)
+            end
+        end
+        return original(self, index, faction, ...)
+    end
+end
+
+local function register_events()
+    if events_installed or not has_xrr() then return end
+    local events = xrr_script_event
+    if type(events) ~= "table" or type(events.register) ~= "function" then return end
+    events_installed = true
+    events.register(EVT_IDENTITY, on_identity_event)
+    events.register(EVT_REQUEST, on_request_event)
+end
+
+local function register_peer_mdata()
+    if not has_xrr() then return end
+    local mdata = xrr_peer_mdata
+    if type(mdata) == "table" and type(mdata.register) == "function" then
+        mdata.register("gcs_identity", PEER_IDENTITY_KEYS)
+    end
+end
+
+local function on_first_update()
+    if not will_session() then return end
+    if in_session() then
+        broadcast_identity("")
+        send_event(EVT_REQUEST, "", "")
+    end
+    if CreateTimeEvent then
+        CreateTimeEvent("gcs_coop", "initial_sync", 2, function()
+            if in_session() then
+                broadcast_identity("")
+                send_event(EVT_REQUEST, "", "")
+            end
+            return true
+        end)
+    end
+end
+
+local function on_presentation_changed()
+    if not in_session() then return end
+    sent_to = {}
+    broadcast_identity("")
+end
+
+function install_runtime()
+    if not has_xrr() then return end
+    local _ = xrr_core
+    register_peer_mdata()
+    register_events()
+    install_hud_hook()
+    if not cleanup_registered and type(rawget(_G, "xrr_register_cleanup")) == "function" then
+        cleanup_registered = true
+        xrr_register_cleanup(reset_session)
+    end
+    if not runtime_installed then
+        runtime_installed = true
+        local _ = gcs_presentation
+        RegisterScriptCallback("actor_on_first_update", on_first_update)
+        RegisterScriptCallback("gcs_presentation_changed", on_presentation_changed)
+    end
+end
+
+-- Peer creation UI hooks for xrr_ui_peer_faction.UIPeerFaction.
+
+local function scale_horizontal(control, ratio)
+    if not control or math.abs(ratio - 1) <= 0.05 then return end
+    local pos = control:GetWndPos()
+    control:SetWndPos(vector2():set(pos.x * ratio, pos.y))
+    control:SetWndSize(vector2():set(control:GetWidth() * ratio, control:GetHeight()))
+end
+
+local function init_peer_controls(ui)
+    if ui.gcs_peer_initialized then return end
+    local xml = CScriptXmlInit()
+    xml:ParseFile("gcs_coop_peer.xml")
+    ui.gcs_peer_xml = xml
+    ui.gcs_keep_name = true
+    local ratio = (ui.dialog and ui.dialog:GetWidth() > 0) and (ui.dialog:GetWidth() / PEER_BASE_WIDTH) or 1
+
+    ui.box_icon = xml:InitStatic("peer:box_icon", ui.dialog)
+    ui.btn_icon = xml:Init3tButton("peer:btn_icon", ui.dialog)
+    ui.gcs_gender_label = xml:InitStatic("peer:gender_label", ui.dialog)
+    ui.gcs_gender = xml:InitComboBox("peer:gender", ui.dialog)
+
+    scale_horizontal(ui.box_icon, ratio)
+    scale_horizontal(ui.btn_icon, ratio)
+    scale_horizontal(ui.gcs_gender_label, ratio)
+    scale_horizontal(ui.gcs_gender, ratio)
+
+    ui:Register(ui.btn_icon, "gcs_peer_icon")
+    ui:Register(ui.gcs_gender, "gcs_gender")
+
+    gcs_ui.init_picker(ui)
+    ui.gcs_peer_initialized = true
+    gcs_ui.refresh(ui)
+end
+
+local function init_peer_callbacks(ui)
+    if ui.gcs_peer_callbacks then return end
+    ui.gcs_peer_callbacks = true
+    ui:AddCallback("gcs_gender", ui_events.LIST_ITEM_SELECT, function(self)
+        if self.gcs_updating_gender or not self.access then return end
+        local id = self.gcs_gender_ids and self.gcs_gender_ids[self.gcs_gender:CurrentID()]
+        if id then gcs_ui.set_gender(self, id) end
+    end, ui)
+    ui:AddCallback("gcs_peer_icon", ui_events.BUTTON_CLICKED, function(self)
+        if self.access then gcs_ui.show_picker(self, true, false) end
+    end, ui)
+    gcs_ui.picker_callbacks(ui)
+end
+
+local function cancel_peer_staging(ui)
+    if ui then ui.gcs_peer_staged = nil end
+    if gcs_identity and gcs_identity.cancel_creation then
+        local ok, res, why = pcall(gcs_identity.cancel_creation)
+        if not ok or res == false then
+            printf("[GCS Coop] Peer creation cancellation failed: %s", tostring(ok and why or res))
+        end
+    end
+end
+
+local function hook_connect_failed()
+    local menu = ui_main_menu and ui_main_menu.main_menu
+    if menu and type(menu.OnXrrConnectFailed) == "function" and not menu.GCS_COOP_MENU_HOOKED then
+        menu.GCS_COOP_MENU_HOOKED = true
+        local orig_fail = menu.OnXrrConnectFailed
+        function menu.OnXrrConnectFailed(self, ...)
+            cancel_peer_staging(self.peer_faction_dlg)
+            return orig_fail(self, ...)
+        end
+    end
+end
+
+function install_ui()
+    if not has_xrr() then return end
+    hook_connect_failed()
+    if peer_ui_installed then return end
+    local mod = xrr_ui_peer_faction
+    local cls = mod and mod.UIPeerFaction
+    if not cls then return end
+    peer_ui_installed = true
+
+    local orig_init_ui = cls.InitUI
+    function cls.InitUI(self, ...)
+        hook_connect_failed()
+        local r = pack(orig_init_ui(self, ...))
+        init_peer_controls(self)
+        return unpack(r, 1, r.n)
+    end
+
+    local orig_init_callbacks = cls.InitCallbacks
+    function cls.InitCallbacks(self, ...)
+        local r = pack(orig_init_callbacks(self, ...))
+        init_peer_callbacks(self)
+        return unpack(r, 1, r.n)
+    end
+
+    local orig_update_all = cls.UpdateAll
+    function cls.UpdateAll(self, ...)
+        local r = pack(orig_update_all(self, ...))
+        if self.gcs_peer_initialized then gcs_ui.refresh(self) end
+        return unpack(r, 1, r.n)
+    end
+
+    if type(cls.UpdateIcon) ~= "function" then
+        function cls.UpdateIcon(self)
+            gcs_ui.update_portrait(self)
+        end
+    end
+
+    local orig_popup_faction = cls.PopupFaction_Show
+    if type(orig_popup_faction) == "function" then
+        function cls.PopupFaction_Show(self, state, ...)
+            local r = pack(orig_popup_faction(self, state, ...))
+            if self.gcs_gender then self.gcs_gender:Enable(not state and not self.gcs_popup_open) end
+            return unpack(r, 1, r.n)
+        end
+    end
+
+    local orig_keyboard = cls.OnKeyboard
+    function cls.OnKeyboard(self, dik, action, ...)
+        if self.gcs_popup_open then
+            if action == ui_events.WINDOW_KEY_PRESSED and dik == DIK_keys.DIK_ESCAPE then
+                gcs_ui.show_picker(self, false, false)
+                return true
+            end
+            return CUIScriptWnd.OnKeyboard(self, dik, action, ...)
+        end
+        return orig_keyboard(self, dik, action, ...)
+    end
+
+    local orig_start = cls.OnStartGame
+    function cls.OnStartGame(self, ...)
+        if not self.access or self.submitted then return orig_start(self, ...) end
+        local net = has_xrr() and XrrNet() or nil
+        if not (net and net:IsConnected() and not net:IsHost()) then
+            cancel_peer_staging(self)
+            return orig_start(self, ...)
+        end
+        if not gcs_ui.validate(self) then
+            cancel_peer_staging(self)
+            gcs_ui.show_refusal(self)
+            return false
+        end
+        if not gcs_identity or not gcs_identity.stage then
+            self.gcs_error = game.translate_string("st_gcs_registry_missing")
+            gcs_ui.show_refusal(self)
+            return false
+        end
+        -- Stage before SendCharacterSelect; main_menu:StartGame preserves this
+        -- transport when xrRazom fires LOAD_LEVEL, and cancels it on disconnect.
+        local pending = gcs_ui.capture(self)
+        local ok, staged, reason = pcall(gcs_identity.stage, pending.gender, pending.icon, pending.faction)
+        if not ok or staged == false then
+            cancel_peer_staging(self)
+            self.gcs_error = game.translate_string("st_gcs_start_failed") .. ": " .. tostring(ok and reason or staged)
+            gcs_ui.show_refusal(self)
+            return false
+        end
+        self.gcs_peer_staged = true
+        local r = pack(pcall(orig_start, self, ...))
+        if not r[1] then
+            cancel_peer_staging(self)
+            error(r[2])
+        end
+        return unpack(r, 2, r.n)
+    end
+
+    local orig_quit = cls.OnQuit
+    function cls.OnQuit(self, ...)
+        if self.gcs_popup_open then
+            gcs_ui.show_picker(self, false, false)
+            return
+        end
+        cancel_peer_staging(self)
+        return orig_quit(self, ...)
+    end
+
+    local orig_close = cls.CloseToMenu
+    if type(orig_close) == "function" then
+        function cls.CloseToMenu(self, ...)
+            if self.gcs_popup_open then gcs_ui.show_picker(self, false, false) end
+            cancel_peer_staging(self)
+            return orig_close(self, ...)
+        end
+    end
+
+    printf("[GCS Coop] xrRazom peer character creation UI installed")
+end
+
+function on_game_start()
+    reset_session()
+    runtime_installed = false
+    hud_installed = false
+    events_installed = false
+    cleanup_registered = false
+    install_runtime()
+end

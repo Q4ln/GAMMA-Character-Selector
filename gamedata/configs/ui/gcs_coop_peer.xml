@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<w>
+  <peer>
+    <box_icon x="94" y="274" width="86" height="63"/>
+    <btn_icon x="94" y="346" width="86" height="21" stretch="1">
+      <text r="150" g="150" b="150" font="letterica16" align="c">st_mm_btn_new_game_icon</text>
+      <texture>ui_inGame2_button</texture>
+    </btn_icon>
+    <gender_label x="194" y="346" width="61" height="21">
+      <text font="letterica16" r="190" g="190" b="190">st_gcs_gender</text>
+    </gender_label>
+    <gender x="259" y="346" width="164" height="21">
+      <list_font font="letterica16" r="190" g="190" b="190"/>
+      <text_color><e r="190" g="190" b="190"/><d r="70" g="70" b="70"/></text_color>
+    </gender>
+  </peer>
+</w>

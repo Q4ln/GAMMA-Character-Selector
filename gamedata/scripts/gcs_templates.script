@@ -60,6 +60,15 @@ function deserialize(raw)
     return result
 end
 
+-- A mode check that a layout mod moved off the Options grid to hide it, as GAMMA's
+-- optional "No Extra Gamemode Options in New Game Menu" does. Stock's Start still
+-- reads it, so Apply never ticks one the player could not see or untick, and a
+-- card does not name it. The saved field stays as it is.
+local function off_grid(ui,control)
+    local options=ui.templ_options
+    return control and options and control:GetWndPos().x>=options:GetWidth()
+end
+
 local function value(section,key) return config() and config():r_value(section,key,3) end
 local function read_record(section,prefix)
     local count=value(section,prefix.."data_parts")
@@ -212,7 +221,7 @@ function apply(ui,data)
     if data.gender and data.gender~="" then gcs_ui.set_gender(ui,data.gender) end
     ui.selected_economy=choose(ui.table_economy,data.economy,ui.list_economy)
     local checks={}
-    for name in pairs(modes) do checks[name]=bool(data[name]) end
+    for name,control in pairs(modes) do checks[name]=bool(data[name]) and not off_grid(ui,ui[control]) end
     if faction=="zombied" then checks.story=false end
     if checks.story then checks.azazel=false;checks.survival=false;checks.warfare=false end
     if checks.warfare then checks.survival=false end
@@ -368,7 +377,8 @@ local function refresh_list(ui,selected)
         location:SetText(tr("location_label")..": "..translated(data.map,"ui_st_"));location:SetEllipsis(true)
         local enabled={}
         for _,key in ipairs(mode_order) do
-            if mode_enabled(data[key]) and (not optional[key] or ui[modes[key]]) then enabled[#enabled+1]=tr("mode_"..key) end
+            local control=ui[modes[key]]
+            if mode_enabled(data[key]) and (not optional[key] or control) and not off_grid(ui,control) then enabled[#enabled+1]=tr("mode_"..key) end
         end
         -- One native text flow uses the actual font and available width. There
         -- are no reserved columns or per-option positions to leave gaps.
@@ -573,4 +583,5 @@ function install()
         end
         return unpack(r,1,r.n)
     end
+    if gcs_ui and gcs_ui.mark_start_game_wrapper then gcs_ui.mark_start_game_wrapper(menu.StartGame) end
 end
